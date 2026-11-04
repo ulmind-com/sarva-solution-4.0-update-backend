@@ -77,99 +77,109 @@ export const matchingService = {
         const nowIST = moment().tz(TIMEZONE);
         const startOfTodayIST = nowIST.clone().startOf('day'); // 00:00:00 IST
 
-        // 3. Has this member already banked today's allowance?
+        // 3. Counters, read once — the loop keeps them in step from here on.
         // Flushed closings are not counted, so they neither pay the member nor
         // use up one of the day's nine.
-        const closingsToday = await Payout.countDocuments({
+        let closingsToday = await Payout.countDocuments({
             userId: userId,
             payoutType: { $in: ['fast-track-bonus', 'fast-track-deduction'] },
             createdAt: { $gte: startOfTodayIST.toDate() }
         });
 
-        let isFlashOut = closingsToday >= DAILY_CLOSING_LIMIT;
-        if (isFlashOut) {
-            console.log(`[Matching] ${finance.memberId} already has ${closingsToday} closings today (limit ${DAILY_CLOSING_LIMIT}). Triggering FLASHOUT.`);
-        }
+        // Lifetime count, which drives the every-3rd deduction.
+        let validPayoutsCount = await Payout.countDocuments({
+            userId: userId,
+            payoutType: { $in: ['fast-track-bonus', 'fast-track-deduction'] }
+        });
 
-        // 4. Calculate Available PV
-        let leftAvailable = finance.fastTrack.pendingPairLeft + finance.fastTrack.carryForwardLeft;
-        let rightAvailable = finance.fastTrack.pendingPairRight + finance.fastTrack.carryForwardRight;
-
-        // Base Unit (Testing: 1 PV = 1 Unit)
-        const UNIT_PV = 1;
-        const PAYOUT_PER_MATCH = 500;
-
-        if (leftAvailable <= 0 || rightAvailable <= 0) return;
-
-        // 5. Check Match History (First Match 2:1 Rule)
-        // We count ALL history (including flashouts) for "Is First Match"?
-        // User: "1:2 or 2:1 must have to done otherwise 1:1 main paisa nhi milega"
-        const allHistoryCount = await Payout.countDocuments({
+        // Includes flushes, because the 2:1 opening rule only applies to a member
+        // who has never closed at all.
+        let allHistoryCount = await Payout.countDocuments({
             userId: userId,
             payoutType: { $in: ['fast-track-bonus', 'fast-track-deduction', 'fast-track-flashout'] }
         });
-        const isFirstMatch = allHistoryCount === 0;
 
-        let matchAmount = 0;
-        let matchedLeft = 0;
-        let matchedRight = 0;
-        let matchTriggered = false;
+        const UNIT_PV = 1;
+        const PAYOUT_PER_MATCH = 500;
+        let anyClosing = false;
 
-        if (isFirstMatch) {
-            // First Match Logic: 2:1 or 1:2
-            if (leftAvailable >= 2 * UNIT_PV && rightAvailable >= 1 * UNIT_PV) {
-                matchedLeft = 2 * UNIT_PV;
-                matchedRight = 1 * UNIT_PV;
-                matchAmount = PAYOUT_PER_MATCH;
-                matchTriggered = true;
-            } else if (leftAvailable >= 1 * UNIT_PV && rightAvailable >= 2 * UNIT_PV) {
-                matchedLeft = 1 * UNIT_PV;
-                matchedRight = 2 * UNIT_PV;
-                matchAmount = PAYOUT_PER_MATCH;
-                matchTriggered = true;
+        // 4. Bank every closing the member is owed, up to the day's allowance.
+        //
+        // One call used to produce one closing, so banked PV could only come out
+        // as fast as something called this — and once purchases stop, that is the
+        // 4-hourly sweep, six times a day. A member allowed nine could never reach
+        // nine. The loop settles the whole buffer in one go instead.
+        //
+        // Once the allowance is spent the power leg keeps its balance and the
+        // weaker leg is flushed, so the next day opens with volume on one side
+        // only — the usual binary rule.
+        while (true) {
+            const leftAvailable = finance.fastTrack.pendingPairLeft + finance.fastTrack.carryForwardLeft;
+            const rightAvailable = finance.fastTrack.pendingPairRight + finance.fastTrack.carryForwardRight;
+            if (leftAvailable <= 0 || rightAvailable <= 0) break;
+
+            // 4a. Opening match is 2:1 or 1:2; everything after it is 1:1.
+            const isFirstMatch = allHistoryCount === 0;
+            let matchAmount = 0, matchedLeft = 0, matchedRight = 0, matchTriggered = false;
+
+            if (isFirstMatch) {
+                if (leftAvailable >= 2 * UNIT_PV && rightAvailable >= 1 * UNIT_PV) {
+                    matchedLeft = 2 * UNIT_PV; matchedRight = 1 * UNIT_PV;
+                    matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
+                } else if (leftAvailable >= 1 * UNIT_PV && rightAvailable >= 2 * UNIT_PV) {
+                    matchedLeft = 1 * UNIT_PV; matchedRight = 2 * UNIT_PV;
+                    matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
+                }
+            } else if (leftAvailable >= UNIT_PV && rightAvailable >= UNIT_PV) {
+                matchedLeft = UNIT_PV; matchedRight = UNIT_PV;
+                matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
             }
-        } else {
-            // Subsequent Matches: 1:1
-            if (leftAvailable >= UNIT_PV && rightAvailable >= UNIT_PV) {
-                matchedLeft = UNIT_PV;
-                matchedRight = UNIT_PV;
-                matchAmount = PAYOUT_PER_MATCH;
-                matchTriggered = true;
+
+            if (!matchTriggered) break;
+
+            // Day's allowance spent. The power leg keeps its balance for tomorrow;
+            // the weaker leg is flushed, which is the usual binary rule. One
+            // flush record is written so the member can see what was lost.
+            if (closingsToday >= DAILY_CLOSING_LIMIT) {
+                const flushedLeft = leftAvailable < rightAvailable ? leftAvailable : 0;
+                const flushedRight = rightAvailable < leftAvailable ? rightAvailable : 0;
+
+                finance.fastTrack.pendingPairLeft = 0;
+                finance.fastTrack.pendingPairRight = 0;
+                finance.fastTrack.carryForwardLeft = leftAvailable - flushedLeft;
+                finance.fastTrack.carryForwardRight = rightAvailable - flushedRight;
+                finance.fastTrack.lastClosingTime = nowIST.toDate();
+                anyClosing = true;
+
+                if (flushedLeft > 0 || flushedRight > 0) {
+                    await Payout.create({
+                        userId: userId,
+                        memberId: finance.memberId,
+                        payoutType: 'fast-track-flashout',
+                        grossAmount: 0, adminCharge: 0, tdsDeducted: 0,
+                        savingsDeduction: 0, netAmount: 0,
+                        status: 'flushed',
+                        metadata: {
+                            isFlashOut: true,
+                            reason: `Daily limit of ${DAILY_CLOSING_LIMIT} closings reached — weaker leg flushed`,
+                            flushedLeft, flushedRight
+                        }
+                    });
+                    console.log(`[Matching] ${finance.memberId} hit today's limit. Weaker leg flushed (L ${flushedLeft} / R ${flushedRight}); power leg carries forward.`);
+                }
+                break;
             }
-        }
-
-        if (!matchTriggered) return;
-
-        // 6. Deduction & Status Logic
-        let adminCharge = 0;
-        let tdsAmount = 0;
-        let netAmount = 0; // Default 0
-        let status = 'completed';
-        let payoutType = 'fast-track-bonus';
-        let closingCount = 0;
-        let savingsShare = 0; // ISOLATED: 8% of gross diverted to Savings Wallet
-
-        if (isFlashOut) {
-            payoutType = 'fast-track-flashout';
-            status = 'flushed';
-            matchAmount = 0; // Force 0
-        } else {
-            // Valid Payout Logic
+            // 4b. Deduction & status — anything reaching here is a real closing.
             const ADMIN_CHARGE_PERCENT = 0.10;
             const TDS_PERCENT = 0.02;
+            let savingsShare = 0;
+            let status = 'completed', payoutType = 'fast-track-bonus';
 
-            adminCharge = matchAmount * ADMIN_CHARGE_PERCENT;
-            tdsAmount = matchAmount * TDS_PERCENT;
-            netAmount = matchAmount - adminCharge - tdsAmount;
+            const adminCharge = matchAmount * ADMIN_CHARGE_PERCENT;
+            const tdsAmount = matchAmount * TDS_PERCENT;
+            let netAmount = matchAmount - adminCharge - tdsAmount;
 
-            // DEDUCTION LOGIC (3, 6, 9, 12)
-            // Count ONLY valid payouts (bonus + deduction), EXCLUDING flashouts.
-            const validPayoutsCount = await Payout.countDocuments({
-                userId: userId,
-                payoutType: { $in: ['fast-track-bonus', 'fast-track-deduction'] }
-            });
-
-            closingCount = validPayoutsCount + 1; // This is the Nth valid payout
+            const closingCount = validPayoutsCount + 1;
 
             // Every 3rd closing is withheld, and it never stops — 3, 6, 9, 12,
             // 15, 18 and so on for as long as the account keeps matching.
@@ -180,82 +190,62 @@ export const matchingService = {
 
                 // Trigger Star Logic at the 12th closing (unchanged)
                 if (closingCount === STAR_AT_CLOSING) {
-                    // Mark User as Star
                     finance.isStar = true;
                     await finance.save();
-
                     console.log(`[Star Matching] User ${finance.memberId} is now a STAR! Propagating...`);
-
-                    // Propagate Star +1 to Uplines
                     await matchingService.propagateStarUpwards(userId);
                 }
             }
-        }
 
-        // 7. Update State
-        finance.fastTrack.lastClosingTime = nowIST.toDate();
-
-        // Only a banked closing uses up part of the daily allowance.
-        if (status !== 'flushed') {
+            // 4c. Consume the matched PV; the rest carries forward.
+            finance.fastTrack.lastClosingTime = nowIST.toDate();
             finance.fastTrack.dailyClosings += 1;
-        }
+            finance.fastTrack.pendingPairLeft = 0;
+            finance.fastTrack.pendingPairRight = 0;
+            finance.fastTrack.carryForwardLeft = leftAvailable - matchedLeft;
+            finance.fastTrack.carryForwardRight = rightAvailable - matchedRight;
 
-        // Reset Pending (consumed or moved to CF)
-        finance.fastTrack.pendingPairLeft = 0;
-        finance.fastTrack.pendingPairRight = 0;
-
-        // Update CF with remaining
-        finance.fastTrack.carryForwardLeft = leftAvailable - matchedLeft;
-        finance.fastTrack.carryForwardRight = rightAvailable - matchedRight;
-
-        // Wallet Credit (Only if +ve and Status Completed)
-        if (netAmount > 0 && status === 'completed') {
-            // ISOLATED: divert an extra 8% of gross to the Savings Wallet (reduces main-wallet net)
-            savingsShare = parseFloat((matchAmount * SAVINGS_WALLET_PCT).toFixed(2));
-            netAmount = parseFloat((netAmount - savingsShare).toFixed(2));
-
-            finance.wallet.availableBalance += netAmount;
-            finance.fastTrack.weeklyEarnings += netAmount;
-            finance.wallet.totalEarnings += netAmount;
-        }
-
-        // Log Transaction
-        await Payout.create({
-            userId: userId,
-            memberId: finance.memberId,
-            payoutType,
-            grossAmount: (status === 'flushed') ? 0 : matchAmount, // 0 if flushed
-            adminCharge: (status === 'flushed') ? 0 : adminCharge,
-            tdsDeducted: (status === 'flushed') ? 0 : tdsAmount,
-            savingsDeduction: savingsShare,
-            netAmount,
-            status,
-            metadata: {
-                isFlashOut: isFlashOut,
-                reason: isFlashOut ? `Daily limit of ${DAILY_CLOSING_LIMIT} closings reached` : 'Matching Bonus',
-                closingCount: (status !== 'flushed') ? closingCount : undefined
+            if (netAmount > 0) {
+                savingsShare = parseFloat((matchAmount * SAVINGS_WALLET_PCT).toFixed(2));
+                netAmount = parseFloat((netAmount - savingsShare).toFixed(2));
+                finance.wallet.availableBalance += netAmount;
+                finance.fastTrack.weeklyEarnings += netAmount;
+                finance.wallet.totalEarnings += netAmount;
             }
-        });
 
-        await finance.save();
-
-        // ISOLATED: deposit the diverted 8% into the Savings Wallet
-        if (savingsShare > 0) {
-            await savingsWalletService.credit({
-                userId,
+            await Payout.create({
+                userId: userId,
                 memberId: finance.memberId,
-                sourceType: payoutType,
-                grossAmount: matchAmount
+                payoutType,
+                grossAmount: matchAmount,
+                adminCharge,
+                tdsDeducted: tdsAmount,
+                savingsDeduction: savingsShare,
+                netAmount,
+                status,
+                metadata: {
+                    isFlashOut: false,
+                    reason: 'Matching Bonus',
+                    closingCount
+                }
             });
 
-            // ISOLATED: record the 2% TDS deducted from this income (admin reporting only)
-            await tdsLedgerService.record({
-                userId,
-                memberId: finance.memberId,
-                sourceType: payoutType,
-                grossAmount: matchAmount
-            });
+            if (savingsShare > 0) {
+                await savingsWalletService.credit({
+                    userId, memberId: finance.memberId, sourceType: payoutType, grossAmount: matchAmount
+                });
+                await tdsLedgerService.record({
+                    userId, memberId: finance.memberId, sourceType: payoutType, grossAmount: matchAmount
+                });
+            }
+
+            anyClosing = true;
+            allHistoryCount += 1;
+            closingsToday += 1;
+            validPayoutsCount += 1;
         }
+
+        if (anyClosing) await finance.save();
     },
 
     /**
