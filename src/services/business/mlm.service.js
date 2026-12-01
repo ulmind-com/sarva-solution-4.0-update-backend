@@ -115,10 +115,17 @@ export const mlmService = {
                     userFinance = new UserFinance({ user: parent._id, memberId: parent.memberId });
                 }
 
+                // Fast Track only banks volume that lands once the member already
+                // qualifies — one active direct on each side. Whoever joined below
+                // them before that earns them nothing; the leg totals still record
+                // it, but it never reaches the matching buffer.
+                const qualifiedForFastTrack =
+                    (parent.leftDirectActive || 0) >= 1 && (parent.rightDirectActive || 0) >= 1;
+
                 if (currentPosition === 'left') {
                     userFinance.leftLegBV += bvAmount;
                     userFinance.leftLegPV += pvAmount;
-                    userFinance.fastTrack.pendingPairLeft += pvAmount;
+                    if (qualifiedForFastTrack) userFinance.fastTrack.pendingPairLeft += pvAmount;
 
                     // Sync User Model
                     parent.leftLegBV += bvAmount;
@@ -126,7 +133,7 @@ export const mlmService = {
                 } else {
                     userFinance.rightLegBV += bvAmount;
                     userFinance.rightLegPV += pvAmount;
-                    userFinance.fastTrack.pendingPairRight += pvAmount;
+                    if (qualifiedForFastTrack) userFinance.fastTrack.pendingPairRight += pvAmount;
 
                     // Sync User Model
                     parent.rightLegBV += bvAmount;
