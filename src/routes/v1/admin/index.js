@@ -207,6 +207,11 @@ router.use('/franchise-sales-summary', franchiseSalesSummaryRoutes);
 import bonusQualifiersRoutes from './bonusQualifiers.routes.js';
 router.use('/bonus-qualifiers', bonusQualifiersRoutes);
 
+// Auth settings the admin can flip without a redeploy (registration OTP on/off)
+import { getAuthSettings, updateAuthSettings } from '../../../controllers/auth/authSetting.controller.js';
+router.get('/auth-settings', getAuthSettings);
+router.patch('/auth-settings', updateAuthSettings);
+
 
 export default router;
 

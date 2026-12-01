@@ -2,6 +2,7 @@ import express from 'express';
 import { register } from '../../../controllers/auth/register_user.controller.js';
 import { login } from '../../../controllers/auth/login_user.controller.js';
 import { sendOtp, verifyOtp } from '../../../controllers/auth/otp.controller.js';
+import { getPublicAuthConfig } from '../../../controllers/auth/authSetting.controller.js';
 import { getProfile, getFirstPurchaseStatus } from '../../../controllers/user/profile.controller.js';
 import { updateProfile } from '../../../controllers/user/update_profile.controller.js';
 import { submitKYC } from '../../../controllers/user/kyc.controller.js';
@@ -16,6 +17,10 @@ router.post('/login/user', login);
 // Phone OTP verification (used by the public registration form)
 router.post('/otp/send', sendOtp);
 router.post('/otp/verify', verifyOtp);
+
+// Tells the website / app whether the registration form should ask for an OTP.
+// Public on purpose — it carries one boolean and nothing sensitive.
+router.get('/auth-config', getPublicAuthConfig);
 
 // Password Recovery
 import { forgotPassword, resetPassword } from '../../../controllers/auth/password.controller.js';
