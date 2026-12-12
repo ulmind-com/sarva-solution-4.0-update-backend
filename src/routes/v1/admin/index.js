@@ -3,6 +3,7 @@ import { getAllUsers, getUserByMemberId, updateUserByAdmin, verifyKYC, changeUse
 
 import { getDashboardMetrics, processPayout, addManualBV, getPayouts, getAllTransactions, triggerBonusMatching, acceptPayout, rejectPayout, getAllUserWallets, getAllWalletLogs, getTreeBVSummary } from '../../../controllers/admin/adminManager.controller.js';
 import { fixDatabaseIssues } from '../../../controllers/admin/fixDatabase.controller.js';
+import { startImpersonation, listImpersonationLogs } from '../../../controllers/admin/impersonation.controller.js';
 import { getAdminPersonalBVSummary } from '../../../controllers/user/personalBv.controller.js';
 import { getCompanyBV, getDistributionDetails, triggerDistribution, getLivePool, getEligibleUsersHistory, getCompanyBVHistory } from '../../../controllers/user/selfRepurchase.controller.js';
 import authMiddleware from '../../../middlewares/auth/authMiddleware.js';
@@ -34,6 +35,8 @@ router.use(authMiddleware, adminMiddleware);
 router.get('/users', getAllUsers);
 router.get('/users/kyc-details', getUsersKYCDetails);
 router.get('/users/:memberId', getUserByMemberId);
+router.post('/users/:memberId/impersonate', startImpersonation); // Read-only "view as member", 30 min, logged
+router.get('/impersonation-logs', listImpersonationLogs);
 
 router.patch('/users/:memberId', updateUserByAdmin);
 router.patch('/users/:memberId/change-password', changeUserPassword);
