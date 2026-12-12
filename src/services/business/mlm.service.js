@@ -7,6 +7,7 @@ import Payout from '../../models/Payout.model.js';
 import Configs from '../../config/config.js';
 import chalk from 'chalk';
 import { floorToPvStep } from '../../utils/pv.util.js';
+import { shouldBankFastTrackPV } from './fastTrackBanking.js';
 
 /**
  * Service to handle Genealogy Tree logic and BV propagation.
@@ -98,6 +99,9 @@ export const mlmService = {
     propagateBVUpTree: async (userId, position, bvAmount, transactionType = 'joining', referenceId = null, pvAmount = 0) => {
         let current = await User.findById(userId);
         if (!current) return;
+        // The member whose purchase this is — needed to tell a member's own
+        // direct apart from spillover when deciding what reaches the buffer.
+        const source = current;
 
         // Start from parent
         let parentMemberId = current.parentId; // String MemberID
@@ -115,17 +119,21 @@ export const mlmService = {
                     userFinance = new UserFinance({ user: parent._id, memberId: parent.memberId });
                 }
 
-                // Fast Track only banks volume that lands once the member already
-                // qualifies — one active direct on each side. Whoever joined below
-                // them before that earns them nothing; the leg totals still record
-                // it, but it never reaches the matching buffer.
-                const qualifiedForFastTrack =
-                    (parent.leftDirectActive || 0) >= 1 && (parent.rightDirectActive || 0) >= 1;
+                // What reaches the Fast Track buffer: everything once the member
+                // qualifies, and before that only their own first direct on each
+                // side. The leg totals record every join either way. See
+                // fastTrackBanking.js for why.
+                const bankForFastTrack = shouldBankFastTrackPV({
+                    member: parent,
+                    side: currentPosition,
+                    source,
+                    transactionType,
+                });
 
                 if (currentPosition === 'left') {
                     userFinance.leftLegBV += bvAmount;
                     userFinance.leftLegPV += pvAmount;
-                    if (qualifiedForFastTrack) userFinance.fastTrack.pendingPairLeft += pvAmount;
+                    if (bankForFastTrack) userFinance.fastTrack.pendingPairLeft += pvAmount;
 
                     // Sync User Model
                     parent.leftLegBV += bvAmount;
@@ -133,7 +141,7 @@ export const mlmService = {
                 } else {
                     userFinance.rightLegBV += bvAmount;
                     userFinance.rightLegPV += pvAmount;
-                    if (qualifiedForFastTrack) userFinance.fastTrack.pendingPairRight += pvAmount;
+                    if (bankForFastTrack) userFinance.fastTrack.pendingPairRight += pvAmount;
 
                     // Sync User Model
                     parent.rightLegBV += bvAmount;
@@ -169,6 +177,7 @@ export const mlmService = {
                     transactionType,
                     bvAmount,
                     pvAmount,
+                    fastTrackBanked: pvAmount > 0 ? bankForFastTrack : undefined,
                     legAffected: currentPosition,
                     fromUserId: userId,
                     referenceId

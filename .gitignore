@@ -157,3 +157,4 @@ src/scripts/check_db_diag.mjs
 src/scripts/check_db_diag3.mjs
 src/scripts/test_conn.mjs
 src/scripts/sync_all_team_counts.js
+scripts/fasttrack-backfill-backup-*.json

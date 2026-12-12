@@ -9,6 +9,11 @@ const bvTransactionSchema = new mongoose.Schema({
         enum: ['joining', 'repurchase', 'downline', 'admin-adjustment', 'first-purchase']
     },
     bvAmount: { type: Number, required: true },
+    // PV was always passed in but had no field, so Mongoose dropped it.
+    pvAmount: { type: Number, default: 0 },
+    // Whether this PV reached the member's Fast Track buffer. false means it
+    // arrived before they qualified and was forfeited (fastTrackBanking.js).
+    fastTrackBanked: { type: Boolean },
     legAffected: {
         type: String,
         enum: ['left', 'right', 'personal', 'none'],
