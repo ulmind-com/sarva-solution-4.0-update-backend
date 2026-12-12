@@ -53,7 +53,22 @@ const payoutSchema = new mongoose.Schema({
         bvMatched: Number,
         leftBV: Number,
         rightBV: Number,
-        unitsEarned: Number
+        unitsEarned: Number,
+        // Written by the matching services but, with no field here, Mongoose
+        // used to drop them — so history could not say which closing a row was.
+        closingCount: Number,
+        reason: String,
+        isFlashOut: Boolean,
+        isRestricted: Boolean,
+        restrictedCount: Number,
+        matchedLeft: Number,
+        matchedRight: Number,
+        flushedLeft: Number,
+        flushedRight: Number,
+        rejectionReason: String,
+        // Set on a closing that was recorded after the fact (see scripts/).
+        settlement: String,
+        walletAdjustmentLogId: String,
     },
     // User Request: Store Indian Time explicitly for visibility
     createdAt_IST: {

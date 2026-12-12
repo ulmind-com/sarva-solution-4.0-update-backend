@@ -1,4 +1,5 @@
 import User from '../../models/User.model.js';
+import UserFinance from '../../models/UserFinance.model.js';
 import Payout from '../../models/Payout.model.js';
 import BVTransaction from '../../models/BVTransaction.model.js';
 import { mlmService } from '../../services/business/mlm.service.js';
@@ -111,6 +112,13 @@ export const processPayout = asyncHandler(async (req, res) => {
     const user = await User.findById(payout.userId);
     if (!user) throw new ApiError(404, 'User associated with payout not found');
 
+    // The member's real wallet is UserFinance — matching credits it, the Friday
+    // payout debits it and the wallet screen reads it. User.wallet is a stale
+    // copy, so approving or rejecting must settle UserFinance, or a rejected
+    // withdrawal's refund never reaches the member.
+    const finance = await UserFinance.findOne({ user: payout.userId });
+    if (!finance) throw new ApiError(404, 'Wallet for this payout not found');
+
     if (status === 'completed') {
         // APPROVE: Money sent to bank.
         // Action: Clear pending flags. 
@@ -118,8 +126,8 @@ export const processPayout = asyncHandler(async (req, res) => {
         // 'availableBalance' was already decreased, so we leave it.
         // Just reduce the pending tracker.
 
-        user.wallet.pendingWithdrawal -= payout.netAmount;
-        if (user.wallet.pendingWithdrawal < 0) user.wallet.pendingWithdrawal = 0; // Safety
+        finance.wallet.pendingWithdrawal -= payout.netAmount;
+        if (finance.wallet.pendingWithdrawal < 0) finance.wallet.pendingWithdrawal = 0; // Safety
 
         payout.status = 'completed';
         payout.processedAt = getISTDate();
@@ -131,18 +139,18 @@ export const processPayout = asyncHandler(async (req, res) => {
         // REJECT: Refund money.
         // Action: Revert all wallet changes made during request.
 
-        user.wallet.availableBalance += payout.grossAmount; // Refund gross (fee included)
-        user.wallet.pendingWithdrawal -= payout.netAmount; // Clear pending
-        user.wallet.withdrawnAmount -= payout.grossAmount; // Revert "withdraw" stat
+        finance.wallet.availableBalance += payout.grossAmount; // Refund gross (fee included)
+        finance.wallet.pendingWithdrawal -= payout.netAmount; // Clear pending
+        finance.wallet.withdrawnAmount -= payout.grossAmount; // Revert "withdraw" stat
 
-        if (user.wallet.pendingWithdrawal < 0) user.wallet.pendingWithdrawal = 0;
-        if (user.wallet.withdrawnAmount < 0) user.wallet.withdrawnAmount = 0;
+        if (finance.wallet.pendingWithdrawal < 0) finance.wallet.pendingWithdrawal = 0;
+        if (finance.wallet.withdrawnAmount < 0) finance.wallet.withdrawnAmount = 0;
 
         payout.status = 'rejected';
         payout.metadata = { ...payout.metadata, rejectionReason };
     }
 
-    await user.save();
+    await finance.save();
     await payout.save();
 
     return res.status(200).json(
@@ -167,15 +175,22 @@ export const acceptPayout = asyncHandler(async (req, res) => {
     const user = await User.findById(payout.userId);
     if (!user) throw new ApiError(404, 'User associated with payout not found');
 
+    // The member's real wallet is UserFinance — matching credits it, the Friday
+    // payout debits it and the wallet screen reads it. User.wallet is a stale
+    // copy, so approving or rejecting must settle UserFinance, or a rejected
+    // withdrawal's refund never reaches the member.
+    const finance = await UserFinance.findOne({ user: payout.userId });
+    if (!finance) throw new ApiError(404, 'Wallet for this payout not found');
+
     // APPROVE: Money sent to bank
     // Clear pending withdrawal from user wallet
-    user.wallet.pendingWithdrawal -= payout.netAmount;
-    if (user.wallet.pendingWithdrawal < 0) user.wallet.pendingWithdrawal = 0; // Safety check
+    finance.wallet.pendingWithdrawal -= payout.netAmount;
+    if (finance.wallet.pendingWithdrawal < 0) finance.wallet.pendingWithdrawal = 0; // Safety check
 
     payout.status = 'completed';
     payout.processedAt = getISTDate();
 
-    await user.save();
+    await finance.save();
     await payout.save();
 
     // Send notification email
@@ -210,19 +225,26 @@ export const rejectPayout = asyncHandler(async (req, res) => {
     const user = await User.findById(payout.userId);
     if (!user) throw new ApiError(404, 'User associated with payout not found');
 
+    // The member's real wallet is UserFinance — matching credits it, the Friday
+    // payout debits it and the wallet screen reads it. User.wallet is a stale
+    // copy, so approving or rejecting must settle UserFinance, or a rejected
+    // withdrawal's refund never reaches the member.
+    const finance = await UserFinance.findOne({ user: payout.userId });
+    if (!finance) throw new ApiError(404, 'Wallet for this payout not found');
+
     // REJECT: Refund money to user wallet
-    user.wallet.availableBalance += payout.grossAmount; // Refund gross amount
-    user.wallet.pendingWithdrawal -= payout.netAmount; // Clear pending
-    user.wallet.withdrawnAmount -= payout.grossAmount; // Revert withdrawal counter
+    finance.wallet.availableBalance += payout.grossAmount; // Refund gross amount
+    finance.wallet.pendingWithdrawal -= payout.netAmount; // Clear pending
+    finance.wallet.withdrawnAmount -= payout.grossAmount; // Revert withdrawal counter
 
     // Safety checks to prevent negative balances
-    if (user.wallet.pendingWithdrawal < 0) user.wallet.pendingWithdrawal = 0;
-    if (user.wallet.withdrawnAmount < 0) user.wallet.withdrawnAmount = 0;
+    if (finance.wallet.pendingWithdrawal < 0) finance.wallet.pendingWithdrawal = 0;
+    if (finance.wallet.withdrawnAmount < 0) finance.wallet.withdrawnAmount = 0;
 
     payout.status = 'rejected';
     payout.metadata = { ...payout.metadata, rejectionReason: rejectionReason.trim() };
 
-    await user.save();
+    await finance.save();
     await payout.save();
 
     return res.status(200).json(
