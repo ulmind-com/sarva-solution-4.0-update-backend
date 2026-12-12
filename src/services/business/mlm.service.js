@@ -7,7 +7,6 @@ import Payout from '../../models/Payout.model.js';
 import Configs from '../../config/config.js';
 import chalk from 'chalk';
 import { floorToPvStep } from '../../utils/pv.util.js';
-import { shouldBankFastTrackPV } from './fastTrackBanking.js';
 
 /**
  * Service to handle Genealogy Tree logic and BV propagation.
@@ -119,21 +118,14 @@ export const mlmService = {
                     userFinance = new UserFinance({ user: parent._id, memberId: parent.memberId });
                 }
 
-                // What reaches the Fast Track buffer: everything once the member
-                // qualifies, and before that only their own first direct on each
-                // side. The leg totals record every join either way. See
-                // fastTrackBanking.js for why.
-                const bankForFastTrack = shouldBankFastTrackPV({
-                    member: parent,
-                    side: currentPosition,
-                    source,
-                    transactionType,
-                });
+                // Every PV is banked, qualified or not — it just cannot match
+                // until the member qualifies (fastTrackRules.js).
+                const bankForFastTrack = true;
 
                 if (currentPosition === 'left') {
                     userFinance.leftLegBV += bvAmount;
                     userFinance.leftLegPV += pvAmount;
-                    if (bankForFastTrack) userFinance.fastTrack.pendingPairLeft += pvAmount;
+                    userFinance.fastTrack.pendingPairLeft += pvAmount;
 
                     // Sync User Model
                     parent.leftLegBV += bvAmount;
@@ -141,7 +133,7 @@ export const mlmService = {
                 } else {
                     userFinance.rightLegBV += bvAmount;
                     userFinance.rightLegPV += pvAmount;
-                    if (bankForFastTrack) userFinance.fastTrack.pendingPairRight += pvAmount;
+                    userFinance.fastTrack.pendingPairRight += pvAmount;
 
                     // Sync User Model
                     parent.rightLegBV += bvAmount;

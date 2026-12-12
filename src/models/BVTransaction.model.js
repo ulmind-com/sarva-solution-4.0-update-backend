@@ -11,8 +11,8 @@ const bvTransactionSchema = new mongoose.Schema({
     bvAmount: { type: Number, required: true },
     // PV was always passed in but had no field, so Mongoose dropped it.
     pvAmount: { type: Number, default: 0 },
-    // Whether this PV reached the member's Fast Track buffer. false means it
-    // arrived before they qualified and was forfeited (fastTrackBanking.js).
+    // Whether this PV reached the member's Fast Track buffer. Always true now;
+    // false marks PV dropped by the 1-13 Dec 2026 pre-qualification gate.
     fastTrackBanked: { type: Boolean },
     legAffected: {
         type: String,

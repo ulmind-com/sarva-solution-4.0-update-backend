@@ -160,3 +160,4 @@ src/scripts/sync_all_team_counts.js
 scripts/fasttrack-backfill-backup-*.json
 scripts/fasttrack-settlement-backup-*.json
 scripts/pending-withdrawal-backup-*.json
+scripts/prequal-restore-backup-*.json

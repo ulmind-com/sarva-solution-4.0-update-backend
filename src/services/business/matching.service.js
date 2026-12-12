@@ -10,26 +10,12 @@ import moment from 'moment-timezone';
 
 const TIMEZONE = "Asia/Kolkata";
 
-/**
- * Fast Track closing rules
- * ---------------------------------------------------------------------------
- * There are no fixed time windows. A match closes the moment the PV is there.
- *
- * DAILY_CLOSING_LIMIT  how many closings a member may bank in one IST day.
- *                      Anything matched after that flushes out — the PV is
- *                      consumed, nothing is paid.
- * DEDUCTION_EVERY      every Nth closing is withheld for rank advancement, and
- *                      it keeps going for the life of the account: 3, 6, 9, 12,
- *                      15, 18 and onwards.
- * STAR_AT_CLOSING      the closing that turns the member into a Star.
- *
- * The counter is cumulative and never resets, so a day picks up where the last
- * one stopped. With 9 closings a day and a deduction every 3rd, each day lands
- * on exactly 6 paid and 3 withheld.
- */
-const DAILY_CLOSING_LIMIT = 9;
-const DEDUCTION_EVERY = 3;
-const STAR_AT_CLOSING = 12;
+import {
+    DAILY_CLOSING_LIMIT, STAR_AT_CLOSING, isQualifiedForFastTrack, pickMatch, isWithheldClosing,
+} from './fastTrackRules.js';
+
+// Fast Track rules (limits, opening match, every-3rd deduction) live in
+// fastTrackRules.js, where the client's own cases are tested.
 
 export const matchingService = {
 
@@ -68,7 +54,7 @@ export const matchingService = {
         // 1. Qualification Check (1 Direct Left, 1 Direct Right) REQUIRED FOR ALL
         const user = await import('../../models/User.model.js').then(m => m.default.findById(userId));
 
-        if (!user || user.leftDirectActive < 1 || user.rightDirectActive < 1) {
+        if (!user || !isQualifiedForFastTrack(user)) {
             // console.log(`[Matching] User ${user.memberId} NOT QUALIFIED yet (Needs 1L + 1R Active Directs).`);
             return;
         }
@@ -99,7 +85,6 @@ export const matchingService = {
             payoutType: { $in: ['fast-track-bonus', 'fast-track-deduction', 'fast-track-flashout'] }
         });
 
-        const UNIT_PV = 1;
         const PAYOUT_PER_MATCH = 500;
         let anyClosing = false;
 
@@ -120,22 +105,10 @@ export const matchingService = {
 
             // 4a. Opening match is 2:1 or 1:2; everything after it is 1:1.
             const isFirstMatch = allHistoryCount === 0;
-            let matchAmount = 0, matchedLeft = 0, matchedRight = 0, matchTriggered = false;
-
-            if (isFirstMatch) {
-                if (leftAvailable >= 2 * UNIT_PV && rightAvailable >= 1 * UNIT_PV) {
-                    matchedLeft = 2 * UNIT_PV; matchedRight = 1 * UNIT_PV;
-                    matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
-                } else if (leftAvailable >= 1 * UNIT_PV && rightAvailable >= 2 * UNIT_PV) {
-                    matchedLeft = 1 * UNIT_PV; matchedRight = 2 * UNIT_PV;
-                    matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
-                }
-            } else if (leftAvailable >= UNIT_PV && rightAvailable >= UNIT_PV) {
-                matchedLeft = UNIT_PV; matchedRight = UNIT_PV;
-                matchAmount = PAYOUT_PER_MATCH; matchTriggered = true;
-            }
-
-            if (!matchTriggered) break;
+            const match = pickMatch(leftAvailable, rightAvailable, isFirstMatch);
+            if (!match) break;
+            const { matchedLeft, matchedRight } = match;
+            const matchAmount = PAYOUT_PER_MATCH;
 
             // Day's allowance spent. The power leg keeps its balance for tomorrow;
             // the weaker leg is flushed, which is the usual binary rule. One
@@ -183,7 +156,7 @@ export const matchingService = {
 
             // Every 3rd closing is withheld, and it never stops — 3, 6, 9, 12,
             // 15, 18 and so on for as long as the account keeps matching.
-            if (closingCount % DEDUCTION_EVERY === 0) {
+            if (isWithheldClosing(closingCount)) {
                 netAmount = 0;
                 payoutType = 'fast-track-deduction';
                 status = 'deducted';
@@ -226,7 +199,9 @@ export const matchingService = {
                 metadata: {
                     isFlashOut: false,
                     reason: 'Matching Bonus',
-                    closingCount
+                    closingCount,
+                    matchedLeft,
+                    matchedRight
                 }
             });
 
